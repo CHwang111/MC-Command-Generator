@@ -1,59 +1,101 @@
 #!/usr/bin/env python3
-"""Rebuild Windows zip: replace HTML, set window size, add VBS shortcut creator."""
-import zipfile, os, shutil
+# -*- coding: utf-8 -*-
+"""Rebuild the Windows standalone Electron zip from the latest app HTML.
 
-WIN_ZIP = '/workspace/一键指令-Windows桌面版.zip'
-HTML_SRC = '/workspace/mc-cmd-website/mc-cmd-v2.html'
-TEMP_DIR = '/workspace/mc-cmd-website/win_temp'
-VBS_SRC = '/workspace/mc-cmd-website/创建快捷方式.vbs'
+Keeps the existing Electron runtime, main.js, preload.js and resources in
+`一键指令-Windows桌面版.zip`, replaces resources/app/index.html with the
+current mc-cmd-v2.html and ensures 创建快捷方式.vbs is present.
 
-if os.path.exists(TEMP_DIR): shutil.rmtree(TEMP_DIR)
-os.makedirs(TEMP_DIR)
+The Electron runtime itself is NOT embedded in this script; it lives in the
+zip (backup: _backup/一键指令-Windows桌面版.electron-old.zip).
+"""
+import shutil
+import sys
+import uuid
+import zipfile
+import os
+from pathlib import Path
 
-with zipfile.ZipFile(WIN_ZIP, 'r') as z:
-    z.extractall(TEMP_DIR)
+HERE = Path(__file__).resolve().parent
+DEFAULT_ZIP = HERE / "一键指令-Windows桌面版.zip"
+HTML = HERE / "mc-cmd-v2.html"
+INNER_HTML = "yijianzhiling/resources/app/index.html"
+INNER_MAIN = "yijianzhiling/resources/app/main.js"
+VBS_NAME = "创建快捷方式.vbs"
 
-# Replace HTML
-for root, dirs, files in os.walk(TEMP_DIR):
-    for f in files:
-        if f.endswith('.html'):
-            dest = os.path.join(root, f)
-            shutil.copy2(HTML_SRC, dest)
-            print(f"Replaced: {dest}")
 
-# Modify main.js: set window size to 1000x700
-for root, dirs, files in os.walk(TEMP_DIR):
-    for f in files:
-        if f == 'main.js':
-            fp = os.path.join(root, f)
-            with open(fp, 'r', encoding='utf-8') as fh:
-                content = fh.read()
-            content = content.replace('width: 430,', 'width: 1000,')
-            content = content.replace('height: 780,', 'height: 700,')
-            content = content.replace('minWidth: 360,', 'minWidth: 800,')
-            content = content.replace('minHeight: 600,', 'minHeight: 500,')
-            with open(fp, 'w', encoding='utf-8') as fh:
-                fh.write(content)
-            print(f"Modified: {fp}")
+def ensure_main_js(text: str) -> str:
+    """Make Electron start reliably on sandboxed/RDP/VM Windows."""
+    if "appendSwitch('no-sandbox')" in text:
+        return text
+    import re
 
-# Remove old shortcut files
-for old in ['一键指令.lnk', '一键指令.bat', '一键指令.vbs', '创建快捷方式.vbs']:
-    p = os.path.join(TEMP_DIR, old)
-    if os.path.exists(p): os.remove(p)
+    patched = re.sub(
+        r"(const path = require\('path'\);\r?\n)",
+        r"\1\napp.commandLine.appendSwitch('no-sandbox');\napp.disableHardwareAcceleration();\n",
+        text,
+        count=1,
+    )
+    return patched
 
-# Copy VBS
-if os.path.exists(VBS_SRC):
-    shutil.copy2(VBS_SRC, os.path.join(TEMP_DIR, '创建快捷方式.vbs'))
-    print("Added: 创建快捷方式.vbs")
 
-# Rebuild zip
-NEW_ZIP = '/workspace/mc-cmd-website/win_new.zip'
-if os.path.exists(NEW_ZIP): os.remove(NEW_ZIP)
-with zipfile.ZipFile(NEW_ZIP, 'w', zipfile.ZIP_DEFLATED) as zout:
-    for root, dirs, files in os.walk(TEMP_DIR):
-        for f in files:
-            fp = os.path.join(root, f)
-            zout.write(fp, os.path.relpath(fp, TEMP_DIR))
-shutil.move(NEW_ZIP, WIN_ZIP)
-shutil.rmtree(TEMP_DIR)
-print("Windows zip updated: " + WIN_ZIP)
+def rebuild(zip_path: Path, html_path: Path = HTML) -> None:
+    if not zip_path.exists():
+        raise SystemExit(f"base Electron zip not found: {zip_path}")
+    if not html_path.exists():
+        raise SystemExit(f"source html not found: {html_path}")
+    html = html_path.read_bytes()
+    tmp = HERE / (".cb_win_" + uuid.uuid4().hex[:8])
+    tmp.mkdir()
+    new_zip = HERE / (tmp.name + ".zip")
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zin, zipfile.ZipFile(
+            new_zip, "w", compression=zipfile.ZIP_DEFLATED
+        ) as zout:
+            names = zin.namelist()
+            if INNER_HTML not in names:
+                raise SystemExit(f"missing entry in zip: {INNER_HTML}")
+            for info in zin.infolist():
+                if info.filename == INNER_HTML:
+                    new_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                    new_info.compress_type = zipfile.ZIP_DEFLATED
+                    new_info.external_attr = info.external_attr
+                    zout.writestr(new_info, html)
+                    print("Replaced:", INNER_HTML)
+                elif info.filename == INNER_MAIN:
+                    old_main = zin.read(info.filename).decode("utf-8")
+                    new_main = ensure_main_js(old_main)
+                    new_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                    new_info.compress_type = zipfile.ZIP_DEFLATED
+                    new_info.external_attr = info.external_attr
+                    zout.writestr(new_info, new_main.encode("utf-8"))
+                    print("Patched:" if new_main != old_main else "Unchanged:", INNER_MAIN)
+                else:
+                    zout.writestr(info, zin.read(info.filename))
+            if VBS_NAME not in names:
+                vbs = HERE / VBS_NAME
+                zout.write(vbs, VBS_NAME)
+                print("Added:", VBS_NAME)
+        os.replace(new_zip, zip_path)
+        print(f"Electron zip updated: {zip_path}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if new_zip.exists():
+            try:
+                new_zip.unlink()
+            except OSError:
+                pass
+
+
+def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zip", type=Path, default=DEFAULT_ZIP)
+    parser.add_argument("--html", type=Path, default=HTML)
+    args = parser.parse_args()
+    rebuild(args.zip, args.html)
+
+
+if __name__ == "__main__":
+    main()
