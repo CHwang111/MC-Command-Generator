@@ -281,9 +281,11 @@ namespace YjzlInstaller
         private readonly Label _titleLabel;
         private readonly Label _subtitleLabel;
         private readonly Label _pathLabel;
+        private readonly TextBox _pathBox;
+        private readonly Button _browseButton;
         private readonly Label _statusLabel;
         private readonly ProgressBar _progressBar;
-        private readonly Button _launchButton;
+        private readonly Button _actionButton;
         private readonly Button _closeButton;
         private InstallResult _result;
         private bool _installing;
@@ -316,24 +318,36 @@ namespace YjzlInstaller
             _subtitleLabel.Location = new Point(30, 72);
             _subtitleLabel.Size = new Size(540, 44);
             _subtitleLabel.ForeColor = Color.FromArgb(75, 85, 99);
-            _subtitleLabel.Text = "安装程序会把「一键指令」解压到本机，并在桌面自动创建快捷方式。\r\n无需安装 Java，无需联网即可使用。";
+            _subtitleLabel.Text = "可自定义解压位置，安装程序会在桌面自动创建快捷方式。\r\n无需安装 Java，无需联网即可使用。";
             Controls.Add(_subtitleLabel);
 
             _pathLabel = new Label();
             _pathLabel.AutoSize = false;
-            _pathLabel.AutoEllipsis = true;
-            _pathLabel.Location = new Point(30, 126);
-            _pathLabel.Size = new Size(540, 22);
+            _pathLabel.Location = new Point(30, 123);
+            _pathLabel.Size = new Size(72, 24);
             _pathLabel.ForeColor = Color.FromArgb(55, 65, 81);
-            _pathLabel.Text = "安装位置：" + options.InstallDir;
+            _pathLabel.Text = "安装位置：";
             Controls.Add(_pathLabel);
+
+            _pathBox = new TextBox();
+            _pathBox.Location = new Point(100, 119);
+            _pathBox.Size = new Size(300, 26);
+            _pathBox.Text = options.InstallDir;
+            Controls.Add(_pathBox);
+
+            _browseButton = new Button();
+            _browseButton.Location = new Point(408, 118);
+            _browseButton.Size = new Size(72, 28);
+            _browseButton.Text = "浏览...";
+            _browseButton.Click += OnBrowseClick;
+            Controls.Add(_browseButton);
 
             _statusLabel = new Label();
             _statusLabel.AutoSize = false;
             _statusLabel.Location = new Point(30, 160);
             _statusLabel.Size = new Size(540, 24);
             _statusLabel.ForeColor = Color.FromArgb(55, 65, 81);
-            _statusLabel.Text = "准备安装…";
+            _statusLabel.Text = "选择安装位置后点击「开始安装」";
             Controls.Add(_statusLabel);
 
             _progressBar = new ProgressBar();
@@ -344,31 +358,97 @@ namespace YjzlInstaller
             _progressBar.Value = 0;
             Controls.Add(_progressBar);
 
-            _launchButton = new Button();
-            _launchButton.Location = new Point(340, 270);
-            _launchButton.Size = new Size(112, 36);
-            _launchButton.Text = "立即启动";
-            _launchButton.Visible = false;
-            _launchButton.Click += OnLaunchClick;
-            Controls.Add(_launchButton);
+            _actionButton = new Button();
+            _actionButton.Location = new Point(340, 270);
+            _actionButton.Size = new Size(112, 36);
+            _actionButton.Text = "开始安装";
+            _actionButton.Click += OnActionClick;
+            Controls.Add(_actionButton);
 
             _closeButton = new Button();
             _closeButton.Location = new Point(462, 270);
             _closeButton.Size = new Size(108, 36);
             _closeButton.Text = "取消";
-            _closeButton.Enabled = false;
             _closeButton.Click += OnCloseClick;
             Controls.Add(_closeButton);
 
-            Shown += delegate { StartInstall(); };
             FormClosing += OnFormClosing;
+        }
+
+        private void OnBrowseClick(object sender, EventArgs e)
+        {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "选择「一键指令」的安装位置";
+                dialog.ShowNewFolderButton = true;
+                string current = (_pathBox.Text ?? "").Trim();
+                try
+                {
+                    current = Environment.ExpandEnvironmentVariables(current);
+                    if (current.Length > 0 && Directory.Exists(current)) dialog.SelectedPath = current;
+                    else if (current.Length > 0)
+                    {
+                        string parent = Path.GetDirectoryName(current);
+                        if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent)) dialog.SelectedPath = parent;
+                    }
+                }
+                catch { }
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    _pathBox.Text = dialog.SelectedPath;
+                }
+            }
+        }
+
+        private void OnActionClick(object sender, EventArgs e)
+        {
+            if (_succeeded)
+            {
+                LaunchInstalled();
+                return;
+            }
+            if (_installing) return;
+
+            string dir = (_pathBox.Text ?? "").Trim();
+            if (dir.Length == 0)
+            {
+                MessageBox.Show(this, "请输入安装位置。", "一键指令 安装程序",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _pathBox.Focus();
+                return;
+            }
+            try
+            {
+                dir = Path.GetFullPath(Environment.ExpandEnvironmentVariables(dir));
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "安装位置无效：" + ex.Message, "一键指令 安装程序",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _pathBox.Focus();
+                return;
+            }
+            if (File.Exists(dir))
+            {
+                MessageBox.Show(this, "安装位置不能是一个文件，请选择文件夹。", "一键指令 安装程序",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _pathBox.Focus();
+                return;
+            }
+
+            _pathBox.Text = dir;
+            _options.InstallDir = dir;
+            StartInstall();
         }
 
         private void StartInstall()
         {
             _installing = true;
             _succeeded = false;
-            _launchButton.Visible = false;
+            _pathBox.Enabled = false;
+            _browseButton.Enabled = false;
+            _actionButton.Enabled = false;
+            _actionButton.Text = "安装中…";
             _closeButton.Enabled = false;
             _closeButton.Text = "取消";
             _statusLabel.ForeColor = Color.FromArgb(55, 65, 81);
@@ -429,8 +509,8 @@ namespace YjzlInstaller
             _progressBar.Value = 100;
             _statusLabel.ForeColor = Color.FromArgb(5, 122, 85);
             _statusLabel.Text = "安装完成，已创建桌面快捷方式「一键指令」";
-            _launchButton.Visible = true;
-            _launchButton.Enabled = true;
+            _actionButton.Enabled = true;
+            _actionButton.Text = "立即启动";
             _closeButton.Enabled = true;
             _closeButton.Text = "完成";
             _closeButton.Focus();
@@ -442,6 +522,10 @@ namespace YjzlInstaller
             _succeeded = false;
             _statusLabel.ForeColor = Color.FromArgb(185, 28, 28);
             _statusLabel.Text = "安装失败：" + ex.Message;
+            _pathBox.Enabled = true;
+            _browseButton.Enabled = true;
+            _actionButton.Enabled = true;
+            _actionButton.Text = "重试安装";
             _closeButton.Enabled = true;
             _closeButton.Text = "关闭";
             MessageBox.Show(this,
@@ -449,7 +533,7 @@ namespace YjzlInstaller
                 "一键指令 安装程序", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
-        private void OnLaunchClick(object sender, EventArgs e)
+        private void LaunchInstalled()
         {
             if (_result == null) return;
             try
