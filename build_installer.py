@@ -10,12 +10,13 @@ import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-SRC_DIR = HERE / "windows-installer"
+SRC_DIR = HERE
 SOURCE = SRC_DIR / "installer.cs"
 MANIFEST = SRC_DIR / "installer.manifest"
 PAYLOAD = HERE / "一键指令-Windows桌面版.zip"
 OUTPUT = HERE / "一键指令-安装程序.exe"
 ICON_CANDIDATES = [
+    HERE / "assets" / "app-icon.ico",
     HERE / "windows-launcher" / "app-icon.ico",
     HERE.parent / "yijianzhiling" / "resources" / "app" / "assets" / "app-icon.ico",
 ]
